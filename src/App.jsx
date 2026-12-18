@@ -1,125 +1,45 @@
-import React, { useEffect, useState } from 'react'
-import { supabase, configured } from './supabase'
-import { ArrowUpRight, ImagePlus, LockKeyhole, LogOut, Pencil, Trash2, X, ExternalLink, ShieldCheck, Images } from 'lucide-react'
-
-const BUCKET = 'gallery'
-const edgeRedirect = (id) => `${import.meta.env.VITE_SUPABASE_URL}/functions/v1/redirect/${id}`
-
-function App() {
-  const [photos,setPhotos] = useState([])
-  const [loading,setLoading] = useState(true)
-  const [session,setSession] = useState(null)
-  const [isAdmin,setIsAdmin] = useState(false)
-  const [adminOpen,setAdminOpen] = useState(false)
-  const [email,setEmail] = useState('')
-  const [password,setPassword] = useState('')
-  const [authBusy,setAuthBusy] = useState(false)
-  const [notice,setNotice] = useState('')
-  const [editing,setEditing] = useState(null)
-  const [title,setTitle] = useState('')
-  const [target,setTarget] = useState('')
-  const [file,setFile] = useState(null)
-  const [saving,setSaving] = useState(false)
-
-  async function loadGallery() {
-    if (!configured) { setLoading(false); return }
-    setLoading(true)
-    const { data,error } = await supabase.rpc('public_gallery')
-    if (error) setNotice(error.message)
-    else setPhotos(data || [])
-    setLoading(false)
-  }
-
-  async function checkAdmin(current) {
-    if (!current) { setIsAdmin(false); return }
-    const { data,error } = await supabase.from('admin_users').select('user_id').eq('user_id',current.user.id).maybeSingle()
-    setIsAdmin(!error && Boolean(data))
-  }
-
-  useEffect(() => {
-    if (!configured) return
-    supabase.auth.getSession().then(({data}) => { setSession(data.session); checkAdmin(data.session) })
-    const {data:{subscription}} = supabase.auth.onAuthStateChange((_event,next) => {
-      setSession(next); checkAdmin(next)
-    })
-    return () => subscription.unsubscribe()
-  },[])
-  useEffect(() => { loadGallery() },[])
-
-  async function signIn(e) {
-    e.preventDefault(); setAuthBusy(true); setNotice('')
-    const {error} = await supabase.auth.signInWithPassword({email,password})
-    if (error) setNotice(error.message)
-    else { setAdminOpen(false); setPassword('') }
-    setAuthBusy(false)
-  }
-  async function signOut() { await supabase.auth.signOut(); setIsAdmin(false); setNotice('Signed out.') }
-
-  function startEdit(photo) {
-    setEditing(photo); setTitle(photo.title || ''); setTarget(photo.redirect_url || ''); setFile(null)
-    window.scrollTo({top:0,behavior:'smooth'})
-  }
-  function resetForm() { setEditing(null); setTitle(''); setTarget(''); setFile(null) }
-
-  async function savePhoto(e) {
-    e.preventDefault()
-    if (!isAdmin) return
-    if (!editing && !file) { setNotice('Please choose an image.'); return }
-    try {
-      const parsed = new URL(target)
-      if (!['http:','https:'].includes(parsed.protocol)) throw new Error('Only http and https links are allowed.')
-    } catch { setNotice('Enter a valid URL beginning with https:// or http://'); return }
-    setSaving(true); setNotice('')
-    try {
-      let image_path = editing?.image_path
-      if (file) {
-        if (!file.type.startsWith('image/')) throw new Error('Please upload an image file.')
-        if (file.size > 8 * 1024 * 1024) throw new Error('Image must be smaller than 8 MB.')
-        const ext = (file.name.split('.').pop() || 'jpg').replace(/[^a-zA-Z0-9]/g,'').toLowerCase()
-        const path = `${crypto.randomUUID()}.${ext}`
-        const {error:upErr} = await supabase.storage.from(BUCKET).upload(path,file,{upsert:false,contentType:file.type})
-        if (upErr) throw upErr
-        image_path = path
-      }
-      const payload = {title:title.trim() || null,redirect_url:target.trim(),image_path}
-      if (editing) {
-        const {error} = await supabase.from('photos').update(payload).eq('id',editing.id)
-        if (error) throw error
-        if (file && editing.image_path) await supabase.storage.from(BUCKET).remove([editing.image_path])
-      } else {
-        const {error} = await supabase.from('photos').insert(payload)
-        if (error) throw error
-      }
-      resetForm(); await loadGallery(); setNotice(editing ? 'Photo updated.' : 'Photo published.')
-    } catch(err) { setNotice(err.message || 'Something went wrong.') }
-    setSaving(false)
-  }
-
-  async function deletePhoto(photo) {
-    if (!confirm('Delete this photo?')) return
-    const {error} = await supabase.from('photos').delete().eq('id',photo.id)
-    if (error) setNotice(error.message)
-    else { await supabase.storage.from(BUCKET).remove([photo.image_path]); await loadGallery(); setNotice('Photo deleted.') }
-  }
-
-  if (!configured) return <main className="setup"><div className="setup-card"><div className="brand-mark">RF</div><p className="eyebrow">SETUP REQUIRED</p><h1>Connect your Supabase project</h1><p>Add your project URL and anon key to a <code>.env</code> file. Then run the SQL in <code>supabase/schema.sql</code> and deploy the redirect function. Full steps are in README.md.</p></div></main>
-
-  return <div className="app-shell">
-    <header className="topbar"><a className="brand" href="#"><span className="brand-mark">RF</span><span>REDFRAME<span className="brand-dot">.</span></span></a><div className="top-actions">{isAdmin ? <><span className="admin-pill"><ShieldCheck size={14}/> ADMIN</span><button className="icon-btn" onClick={signOut} title="Sign out"><LogOut size={17}/></button></> : <button className="admin-login" onClick={()=>setAdminOpen(true)}><LockKeyhole size={15}/> Admin</button>}</div></header>
-    <section className="hero"><div className="hero-glow"/><p className="eyebrow"><span/> CURATED VISUALS</p><h1>Discover the<br/><em>unexpected.</em></h1><p className="hero-copy">A collection of moments worth exploring.</p><div className="hero-line"><span>{String(photos.length).padStart(2,'0')} VISUALS</span><span>SCROLL TO EXPLORE ↓</span></div></section>
-    <main className="gallery-wrap">
-      {isAdmin && <section className="upload-panel"><div className="panel-heading"><div><p className="eyebrow">ADMIN WORKSPACE</p><h2>{editing ? 'Edit photo' : 'Add to the gallery'}</h2></div>{editing && <button className="icon-btn" onClick={resetForm}><X/></button>}</div>
-        <form onSubmit={savePhoto} className="upload-form"><label className="file-drop"><ImagePlus size={25}/><strong>{file ? file.name : editing ? 'Choose a replacement image (optional)' : 'Choose an image'}</strong><span>JPG, PNG, WEBP · Max 8 MB</span><input type="file" accept="image/jpeg,image/png,image/webp,image/gif" onChange={e=>setFile(e.target.files?.[0] || null)}/></label>
-          <div className="form-fields"><label>PHOTO TITLE <input value={title} onChange={e=>setTitle(e.target.value)} placeholder="Optional title"/></label><label>DESTINATION URL <input type="url" required value={target} onChange={e=>setTarget(e.target.value)} placeholder="https://example.com"/></label><div className="form-buttons"><button className="primary-btn" disabled={saving}>{saving ? 'Saving…' : editing ? 'Save changes' : 'Publish photo'} <ArrowUpRight size={16}/></button>{editing && <button type="button" className="secondary-btn" onClick={resetForm}>Cancel</button>}</div></div>
-        </form>
-      </section>}
-      <div className="gallery-heading"><div><p className="eyebrow">THE COLLECTION</p><h2>Latest <em>frames</em></h2></div><span className="count-label">{photos.length} {photos.length===1?'PHOTO':'PHOTOS'}</span></div>
-      {notice && <div className="notice" role="status">{notice}<button onClick={()=>setNotice('')}><X size={14}/></button></div>}
-      {loading ? <div className="empty-state">Loading gallery…</div> : photos.length===0 ? <div className="empty-state"><Images size={34}/><h3>No photos yet</h3><p>The gallery is waiting for its first upload.</p></div> :
-        <div className="photo-grid">{photos.map((photo,index)=><article className="photo-card" key={photo.id} style={{'--delay':`${index*60}ms`}}><a className="photo-link" href={edgeRedirect(photo.id)} aria-label={`Open ${photo.title || 'photo'}`}><img src={supabase.storage.from(BUCKET).getPublicUrl(photo.image_path).data.publicUrl} alt={photo.title || 'Gallery photo'} loading="lazy"/><span className="photo-overlay"><span className="open-circle"><ArrowUpRight size={21}/></span></span></a><div className="photo-caption"><span>{photo.title || 'UNTITLED FRAME'}</span><span className="photo-index">{String(index+1).padStart(2,'0')}</span></div>{isAdmin && <div className="manage-row"><button onClick={()=>startEdit(photo)}><Pencil size={14}/> Edit</button><button onClick={()=>deletePhoto(photo)}><Trash2 size={14}/> Delete</button></div>}</article>)}</div>}
-    </main>
-    <footer><a className="brand" href="#"><span className="brand-mark">RF</span><span>REDFRAME<span className="brand-dot">.</span></span></a><span>MADE TO BE DISCOVERED.</span></footer>
-    {adminOpen && <div className="modal-backdrop" onMouseDown={e=>e.target===e.currentTarget&&setAdminOpen(false)}><section className="login-modal"><button className="modal-close" onClick={()=>setAdminOpen(false)}><X/></button><div className="brand-mark">RF</div><p className="eyebrow">RESTRICTED ACCESS</p><h2>Admin <em>login</em></h2><p className="muted">Sign in with your authorized administrator account.</p><form onSubmit={signIn}><label>EMAIL<input type="email" required value={email} onChange={e=>setEmail(e.target.value)} placeholder="admin@example.com"/></label><label>PASSWORD<input type="password" required value={password} onChange={e=>setPassword(e.target.value)} placeholder="Your password"/></label><button className="primary-btn" disabled={authBusy}>{authBusy?'Signing in…':'Sign in'} <ArrowUpRight size={16}/></button></form></section></div>}
-  </div>
+import React,{useEffect,useState}from'react';
+import{supabase,configured}from'./supabase';
+import{Menu,Search,ShieldCheck,LockKeyhole,LogOut,Plus,ImagePlus,ExternalLink,Trash2,Pencil,X,Download,Grid3X3,ArrowUpRight}from'lucide-react';
+const BUCKET='gallery';
+const redirectUrl=id=>`${import.meta.env.VITE_SUPABASE_URL}/functions/v1/redirect/${id}`;
+export default function App(){
+ const[items,setItems]=useState([]),[loading,setLoading]=useState(true),[session,setSession]=useState(null),[admin,setAdmin]=useState(false);
+ const[loginOpen,setLoginOpen]=useState(false),[formOpen,setFormOpen]=useState(false),[email,setEmail]=useState(''),[password,setPassword]=useState('');
+ const[file,setFile]=useState(null),[destination,setDestination]=useState(''),[editing,setEditing]=useState(null),[busy,setBusy]=useState(false),[notice,setNotice]=useState(''),[search,setSearch]=useState('');
+ async function refresh(){if(!configured){setLoading(false);return}setLoading(true);const{data,error}=await supabase.rpc('public_gallery');if(error)setNotice(error.message);else setItems(data||[]);setLoading(false)}
+ async function check(s){if(!s){setAdmin(false);return}const{data}=await supabase.from('admin_users').select('user_id').eq('user_id',s.user.id).maybeSingle();setAdmin(!!data)}
+ useEffect(()=>{if(!configured)return;supabase.auth.getSession().then(({data})=>{setSession(data.session);check(data.session)});const{data:{subscription}}=supabase.auth.onAuthStateChange((_,s)=>{setSession(s);check(s)});return()=>subscription.unsubscribe()},[]);
+ useEffect(()=>{refresh()},[]);
+ async function signIn(e){e.preventDefault();setBusy(true);const{error}=await supabase.auth.signInWithPassword({email,password});if(error)setNotice(error.message);else setLoginOpen(false);setBusy(false)}
+ async function signOut(){await supabase.auth.signOut();setAdmin(false)}
+ function openNew(){setEditing(null);setFile(null);setDestination('');setFormOpen(true)}
+ function openEdit(item){setEditing(item);setFile(null);setDestination(item.redirect_url||'');setFormOpen(true)}
+ async function save(e){e.preventDefault();if(!admin)return;if(!editing&&!file){setNotice('Please select a photo.');return}
+  let parsed;try{parsed=new URL(destination);if(!['http:','https:'].includes(parsed.protocol))throw 0}catch{setNotice('Enter a valid http:// or https:// website link.');return}
+  setBusy(true);setNotice('');
+  try{let image_path=editing?.image_path;if(file){if(!file.type.startsWith('image/'))throw Error('Only image files are allowed.');if(file.size>8*1024*1024)throw Error('Image size must be under 8 MB.');const ext=(file.name.split('.').pop()||'jpg').replace(/[^a-z0-9]/gi,'').toLowerCase();image_path=`${crypto.randomUUID()}.${ext}`;const{error}=await supabase.storage.from(BUCKET).upload(image_path,file,{contentType:file.type});if(error)throw error}
+   const payload={image_path,redirect_url:destination.trim(),title:null};
+   if(editing){const{error}=await supabase.from('photos').update(payload).eq('id',editing.id);if(error)throw error;if(file&&editing.image_path)await supabase.storage.from(BUCKET).remove([editing.image_path])}
+   else{const{error}=await supabase.from('photos').insert(payload);if(error)throw error}
+   setFormOpen(false);setEditing(null);setFile(null);setDestination('');await refresh();setNotice(editing?'Photo link updated.':'Photo published successfully.');
+  }catch(err){setNotice(err.message||'Upload failed.')}setBusy(false)
+ }
+ async function remove(item){if(!confirm('Delete this photo and its link?'))return;const{error}=await supabase.from('photos').delete().eq('id',item.id);if(error)setNotice(error.message);else{await supabase.storage.from(BUCKET).remove([item.image_path]);await refresh();setNotice('Photo deleted.')}}
+ const filtered=items.filter(x=>(x.title||'').toLowerCase().includes(search.toLowerCase()));
+ if(!configured)return <div className="setup"><h1>NILOY<span>.</span>HOLOGRAM</h1><h2>Supabase setup required</h2><p>Copy .env.example to .env and add your Supabase Project URL and anon key. Follow README.md to configure the database and redirect function.</p></div>;
+ return <div className="site">
+  <header className="header"><a className="logo" href="#"><span className="logo-icon">N</span><span>NILOY <b>HOLOGRAM</b><small>PHOTO LINK COLLECTION</small></span></a><div className="head-actions">{admin?<><span className="admin-tag"><ShieldCheck size={14}/> ADMIN</span><button className="head-btn" onClick={signOut}><LogOut size={16}/> <span>Logout</span></button></>:<button className="head-btn" onClick={()=>setLoginOpen(true)}><LockKeyhole size={15}/> Admin Login</button>}<button className="menu-btn" onClick={()=>admin?openNew():setLoginOpen(true)} aria-label="Admin menu">{admin?<Plus/>:<Menu/>}</button></div></header>
+  <main className="main"><section className="welcome"><div className="welcome-copy"><div className="kicker"><span/> OFFICIAL PHOTO COLLECTION</div><h1>Explore the<br/><em>Hologram.</em></h1><p>Discover photos. Tap any image to visit its destination.</p></div><div className="orb"><div className="orb-core">NH</div></div></section>
+   <section className="catalog"><div className="catalog-top"><div><div className="kicker">THE COLLECTION</div><h2>Explore <em>photos</em></h2></div><span className="total">{items.length} PHOTOS</span></div>
+    <div className="searchbox"><Search size={17}/><input value={search} onChange={e=>setSearch(e.target.value)} placeholder="Search photos..."/></div>
+    {admin&&<button className="add-photo" onClick={openNew}><ImagePlus size={18}/> Upload photo + link <Plus size={16}/></button>}
+    {notice&&<div className="notice">{notice}<button onClick={()=>setNotice('')}><X size={15}/></button></div>}
+    {loading?<div className="empty">Loading photos...</div>:filtered.length===0?<div className="empty"><Grid3X3 size={30}/><b>No photos available yet</b><span>New photos will appear here when published by the admin.</span></div>:
+     <div className="cards">{filtered.map((item,i)=><article className="card" key={item.id}><a href={redirectUrl(item.id)} className="cover" aria-label="Open destination website"><img src={supabase.storage.from(BUCKET).getPublicUrl(item.image_path).data.publicUrl} alt="Photo" loading="lazy"/><span className="tap"><ArrowUpRight size={20}/></span></a><div className="card-bottom"><span><i/> PHOTO {String(i+1).padStart(2,'0')}</span><ExternalLink size={14}/></div>{admin&&<div className="admin-tools"><button onClick={()=>openEdit(item)}><Pencil size={14}/> Edit link/photo</button><button onClick={()=>remove(item)}><Trash2 size={14}/> Delete</button></div>}</article>)}</div>}
+   </section>
+  </main><footer><div className="logo mini"><span className="logo-icon">N</span><span>NILOY <b>HOLOGRAM</b></span></div><span>ONLY PHOTOS. ONE CLICK TO DESTINATION.</span></footer>
+  {loginOpen&&<div className="overlay" onClick={e=>e.target===e.currentTarget&&setLoginOpen(false)}><section className="modal"><button className="close" onClick={()=>setLoginOpen(false)}><X/></button><div className="modal-icon"><LockKeyhole/></div><div className="kicker">RESTRICTED ACCESS</div><h2>Admin <em>Login</em></h2><p>Only the authorized administrator can upload photos and links.</p><form onSubmit={signIn}><label>Email<input type="email" value={email} onChange={e=>setEmail(e.target.value)} required placeholder="Admin email"/></label><label>Password<input type="password" value={password} onChange={e=>setPassword(e.target.value)} required placeholder="Password"/></label><button className="primary" disabled={busy}>{busy?'Signing in...':'Sign in'} <ArrowUpRight size={17}/></button></form></section></div>}
+  {formOpen&&<div className="overlay" onClick={e=>e.target===e.currentTarget&&setFormOpen(false)}><section className="modal upload-modal"><button className="close" onClick={()=>setFormOpen(false)}><X/></button><div className="modal-icon"><ImagePlus/></div><div className="kicker">ADMIN UPLOAD</div><h2>{editing?'Edit':'Upload'} <em>Photo</em></h2><p>Upload one photo and attach its destination website link.</p><form onSubmit={save}><label className="filebox"><ImagePlus size={24}/><b>{file?file.name:editing?'Choose replacement photo (optional)':'Choose photo'}</b><small>JPG, PNG, WEBP · Maximum 8 MB</small><input type="file" accept="image/jpeg,image/png,image/webp,image/gif" onChange={e=>setFile(e.target.files?.[0]||null)}/></label><label>Destination website link<input type="url" required value={destination} onChange={e=>setDestination(e.target.value)} placeholder="https://example.com"/></label><button className="primary" disabled={busy}>{busy?'Publishing...':editing?'Save changes':'Publish photo'} <ArrowUpRight size={17}/></button></form></section></div>}
+ </div>
 }
-export default App
